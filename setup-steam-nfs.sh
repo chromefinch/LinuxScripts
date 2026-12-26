@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Defaults
 TARGET_USER="${SUDO_USER:-}"
-NAS_IP="192.168.19.25"
+NAS_IP="<IP>"
 NFS_EXPORT="/mnt/warp/Steam/DirectX"
 MOUNT_POINT=""
 LOCAL_DIR=""
