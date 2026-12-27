@@ -104,6 +104,12 @@ if [[ "$NON_INTERACTIVE" == false && -t 0 ]]; then
         read -rp "NFS server IP/hostname: " NAS_IP
     fi
     if [[ -z "$NFS_EXPORT" ]]; then
+        if [[ -n "$NAS_IP" ]] && command -v showmount >/dev/null 2>&1; then
+            echo "Querying exports on ${NAS_IP}..."
+            if ! timeout 5 showmount -e "$NAS_IP"; then
+                echo "Warning: 'showmount -e ${NAS_IP}' failed or timed out (NFSv3/rpcbind may be disabled). Enter the path manually."
+            fi
+        fi
         read -rp "NFS export path on server (e.g., /mnt/pool/Steam): " NFS_EXPORT
     fi
     if [[ -z "$MOUNT_POINT" ]]; then
