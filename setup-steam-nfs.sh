@@ -32,7 +32,7 @@ set -euo pipefail
 
 # Defaults (no hardcoded network or path data)
 DEFAULT_USER="${SUDO_USER:-}"
-DEFAULT_MOUNT="$(realpath "$PWD")"
+CURRENT_DIR="$(realpath "$PWD")"
 
 TARGET_USER=""
 NAS_IP=""
@@ -54,7 +54,7 @@ Options:
   -u, --user USER          Target Linux username (default: \$SUDO_USER)
   -s, --server IP          NAS IP or hostname (prompted if omitted)
   -e, --export PATH        NFS export path on NAS (prompted if omitted)
-  -m, --mount PATH         Local mount point (default: current working dir)
+  -m, --mount PATH         Local mount point (prompted; defaults to CWD if safe)
   -l, --local-dir PATH     Local cache base dir (default: <home>/.local/share/steam-local)
   -n, --dry-run            Print planned changes without modifying the system
   -y, --non-interactive    Use flags/inferred defaults without prompting
@@ -71,6 +71,19 @@ require_arg() {
         echo "Error: Option '$1' requires an argument." >&2
         usage 1
     fi
+}
+
+is_protected_path() {
+    local p="$1"
+    local home_dir="$2"
+    case "$p" in
+        /|/home|/var|/var/home|/root|/etc|/usr|/boot|"$home_dir")
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
 }
 
 # Parse flags
@@ -94,12 +107,34 @@ if [[ "$EUID" -ne 0 && "$DRY_RUN" == false ]]; then
     exit 1
 fi
 
-# Interactive prompts for unspecified values (only when attached to a TTY)
+# Interactive prompt for user first so we can resolve USER_HOME before mount prompt
 if [[ "$NON_INTERACTIVE" == false && -t 0 ]]; then
     if [[ -z "$TARGET_USER" ]]; then
         read -rp "Target Linux username [${DEFAULT_USER}]: " input_user
         TARGET_USER="${input_user:-$DEFAULT_USER}"
     fi
+else
+    TARGET_USER="${TARGET_USER:-$DEFAULT_USER}"
+fi
+
+if [[ -z "$TARGET_USER" ]] || ! id "$TARGET_USER" &>/dev/null; then
+    echo "Error: Valid target user required (-u <username>)." >&2
+    exit 1
+fi
+
+# Resolve real home directory (handles Bazzite's /home -> /var/home symlink)
+USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+USER_HOME="$(realpath "$USER_HOME")"
+USER_GROUP="$(id -gn "$TARGET_USER")"
+
+# Only suggest CURRENT_DIR as default mount point if it is not a protected directory
+DEFAULT_MOUNT=""
+if ! is_protected_path "$CURRENT_DIR" "$USER_HOME"; then
+    DEFAULT_MOUNT="$CURRENT_DIR"
+fi
+
+# Interactive prompts for remaining unspecified values
+if [[ "$NON_INTERACTIVE" == false && -t 0 ]]; then
     if [[ -z "$NAS_IP" ]]; then
         read -rp "NFS server IP/hostname: " NAS_IP
     fi
@@ -113,29 +148,27 @@ if [[ "$NON_INTERACTIVE" == false && -t 0 ]]; then
         read -rp "NFS export path on server (e.g., /mnt/pool/Steam): " NFS_EXPORT
     fi
     if [[ -z "$MOUNT_POINT" ]]; then
-        read -rp "Local mount folder [${DEFAULT_MOUNT}]: " input_mount
-        MOUNT_POINT="${input_mount:-$DEFAULT_MOUNT}"
+        if [[ -n "$DEFAULT_MOUNT" ]]; then
+            read -rp "Local mount folder [${DEFAULT_MOUNT}]: " input_mount
+            MOUNT_POINT="${input_mount:-$DEFAULT_MOUNT}"
+        else
+            read -rp "Local mount folder (must be a dedicated subfolder, e.g., ${USER_HOME}/SteamNAS): " MOUNT_POINT
+        fi
     fi
 else
-    TARGET_USER="${TARGET_USER:-$DEFAULT_USER}"
     MOUNT_POINT="${MOUNT_POINT:-$DEFAULT_MOUNT}"
 fi
 
 # Validate required inputs
-if [[ -z "$TARGET_USER" ]] || ! id "$TARGET_USER" &>/dev/null; then
-    echo "Error: Valid target user required (-u <username>)." >&2
-    exit 1
-fi
-
 if [[ -z "$NAS_IP" || -z "$NFS_EXPORT" ]]; then
     echo "Error: NAS IP (-s) and NFS export path (-e) are required." >&2
     exit 1
 fi
 
-# Resolve real paths (handles Bazzite's /home -> /var/home symlink)
-USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
-USER_HOME="$(realpath "$USER_HOME")"
-USER_GROUP="$(id -gn "$TARGET_USER")"
+if [[ -z "$MOUNT_POINT" ]]; then
+    echo "Error: Local mount folder (-m) is required." >&2
+    exit 1
+fi
 
 MOUNT_POINT="$(realpath -m "$MOUNT_POINT")"
 LOCAL_DIR="${LOCAL_DIR:-$USER_HOME/.local/share/steam-local}"
@@ -144,6 +177,20 @@ LOCAL_DIR="$(realpath -m "$LOCAL_DIR")"
 # Normalize trailing slashes (except root "/")
 if [[ "$MOUNT_POINT" != "/" ]]; then MOUNT_POINT="${MOUNT_POINT%/}"; fi
 if [[ "$LOCAL_DIR" != "/" ]]; then LOCAL_DIR="${LOCAL_DIR%/}"; fi
+
+# Safeguard 1: Refuse protected system or home directories
+if is_protected_path "$MOUNT_POINT" "$USER_HOME"; then
+    echo "Error: Refusing to mount over protected directory '$MOUNT_POINT'. Use a dedicated subfolder (e.g., ${USER_HOME}/SteamNAS)." >&2
+    exit 1
+fi
+
+# Safeguard 2: Refuse non-empty local directories that are not already mounted
+if [[ -d "$MOUNT_POINT" ]] && ! mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
+    if [[ -n "$(ls -A "$MOUNT_POINT" 2>/dev/null)" ]]; then
+        echo "Error: '$MOUNT_POINT' is not currently mounted and already contains files. Empty it or choose a dedicated folder." >&2
+        exit 1
+    fi
+fi
 
 SHADER_TARGET="${MOUNT_POINT}/steamapps/shadercache"
 COMPAT_TARGET="${MOUNT_POINT}/steamapps/compatdata"
