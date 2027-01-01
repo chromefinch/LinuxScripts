@@ -92,9 +92,9 @@ DOCKER_BLOCKLIST=("nextcloud" "authentik" "wazuh")
 
 # --- 6. Reboot ---
 # Unconditional monthly reboot:
-/usr/sbin/systemctl reboot
+/usr/bin/systemctl reboot
 
 # To reboot ONLY when updates require it, comment out the line above and uncomment below:
 # if [ -f /var/run/reboot-required ]; then
-#     /usr/sbin/systemctl reboot
+#     /usr/bin/systemctl reboot
 # fi
